@@ -146,7 +146,9 @@ public sealed class LauncherSettingsService
     private static void ApplyMissingDefaults(LauncherSettings settings)
     {
         var defaults = LauncherSettings.CreateDefault();
-        settings.TlReleaseChannel = string.Equals(settings.TlReleaseChannel, "beta", StringComparison.OrdinalIgnoreCase) ? "beta" : "stable";
+        settings.TlReleaseChannel = MapReleaseChannels.Normalize(settings.TlReleaseChannel);
+        settings.TmbReleaseChannel = MapReleaseChannels.Normalize(settings.TmbReleaseChannel);
+        settings.TmcReleaseChannel = MapReleaseChannels.Normalize(settings.TmcReleaseChannel);
 
         settings.AppsRoot = string.IsNullOrWhiteSpace(settings.AppsRoot)
             ? defaults.AppsRoot

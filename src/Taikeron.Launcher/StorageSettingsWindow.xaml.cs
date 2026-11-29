@@ -197,6 +197,8 @@ public partial class StorageSettingsWindow : Window
             return new LauncherSettings
             {
                 TlReleaseChannel = current.TlReleaseChannel,
+                TmbReleaseChannel = current.TmbReleaseChannel,
+                TmcReleaseChannel = current.TmcReleaseChannel,
                 AppsRoot = apps,
                 DataRoot = data,
                 VaultRoot = vault,

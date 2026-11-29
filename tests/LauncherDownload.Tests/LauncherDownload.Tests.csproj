@@ -7,5 +7,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Taikeron.Launcher/Services/LauncherUpdateDownload.cs" Link="LauncherUpdateDownload.cs" />
+    <Compile Include="../../src/Taikeron.Launcher/Services/MapReleaseChannels.cs" Link="MapReleaseChannels.cs" />
+    <Compile Include="../../src/Taikeron.Launcher/Models/LauncherSettings.cs" Link="LauncherSettings.cs" />
+    <Compile Include="../../src/Taikeron.Launcher/Models/TmbReleaseManifest.cs" Link="TmbReleaseManifest.cs" />
+    <Compile Include="../../src/Taikeron.Launcher/Models/TmcReleaseManifest.cs" Link="TmcReleaseManifest.cs" />
   </ItemGroup>
 </Project>

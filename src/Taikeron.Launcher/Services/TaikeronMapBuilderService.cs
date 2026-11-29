@@ -8,6 +8,7 @@ namespace Taikeron.Launcher.Services;
 public sealed class TaikeronMapBuilderService
 {
     public const string StableManifestUrl = "https://taikeron-cyclingos.github.io/releases/tmb/stable.json";
+    public const string BetaManifestUrl = "https://taikeron-cyclingos.github.io/releases/tmb/beta.json";
 
     private readonly LauncherSettingsService _settingsService;
     private readonly HttpClient _httpClient = new()
@@ -86,54 +87,16 @@ public sealed class TaikeronMapBuilderService
             && TryReadInstallationVersion() is not null;
     }
 
-    public async Task<TmbReleaseManifest?> GetStableReleaseAsync(
-        bool forceRefresh = false,
-        CancellationToken cancellationToken = default)
-    {
-        var requestUrl = forceRefresh
-            ? $"{StableManifestUrl}?refresh={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}"
-            : StableManifestUrl;
+    public Task<TmbReleaseManifest?> GetStableReleaseAsync(
+        bool forceRefresh = false, CancellationToken cancellationToken = default) =>
+        GetReleaseAsync("stable", forceRefresh, cancellationToken);
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, requestUrl);
-        if (forceRefresh)
-        {
-            request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue
-            {
-                NoCache = true,
-                NoStore = true
-            };
-            request.Headers.Pragma.ParseAdd("no-cache");
-        }
-
-        using var response = await _httpClient.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var manifest = await JsonSerializer.DeserializeAsync<TmbReleaseManifest>(
-            stream,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true },
-            cancellationToken);
-
-        if (manifest is null || !manifest.Available)
-            return manifest;
-
-        if (!string.Equals(manifest.Product, "TMB", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Le manifeste stable reçu ne concerne pas TMB.");
-
-        if (manifest.WindowsX64Portable is null
-            || string.IsNullOrWhiteSpace(manifest.Url)
-            || string.IsNullOrWhiteSpace(manifest.Sha256)
-            || manifest.Bytes <= 0)
-        {
-            throw new InvalidDataException(
-                "Le manifeste stable TMB ne contient pas de portable windows-x64 vérifiable.");
-        }
-
-        return manifest;
-    }
+    public Task<TmbReleaseManifest?> GetReleaseAsync(
+        string channel, bool forceRefresh = false, CancellationToken cancellationToken = default) =>
+        MapReleaseChannels.ReadAsync<TmbReleaseManifest>(
+            _httpClient, StableManifestUrl, BetaManifestUrl, channel, "TMB",
+            m => (m.Product, m.Channel, m.Available, m.Version, m.Url, m.Sha256, m.Bytes),
+            forceRefresh, cancellationToken);
 
     public bool IsUpdateAvailable(string? installedVersion, string? remoteVersion)
     {
@@ -151,6 +114,40 @@ public sealed class TaikeronMapBuilderService
     }
 
     public async Task<TmbIntegrityCheckResult> VerifyAsync(
+        string? executablePath, string? installedVersion,
+        TmbReleaseManifest? release,
+        CancellationToken cancellationToken = default,
+        bool allowOtherChannel = true)
+    {
+        var result = await VerifySingleAsync(executablePath, installedVersion, release, cancellationToken);
+        if (!allowOtherChannel ||
+            result.State is not (TmbIntegrityState.ReferenceUnavailable or TmbIntegrityState.Corrupted))
+            return result;
+
+        // Verify the installed version against the other official channel when needed.
+        // This reference is only for integrity; it is never used as an installation target.
+        try
+        {
+            var other = await GetReleaseAsync(
+                MapReleaseChannels.Other(release?.Channel ?? _settingsService.Current.TmbReleaseChannel),
+                cancellationToken: cancellationToken);
+            if (other is not null && VersionsEqual(installedVersion, other.Version))
+            {
+                var alternative = await VerifySingleAsync(executablePath, installedVersion, other, cancellationToken);
+                if (alternative.State == TmbIntegrityState.Healthy ||
+                    result.State == TmbIntegrityState.ReferenceUnavailable)
+                    return alternative;
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or JsonException ||
+                                  ex is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            // Keep the original result, especially any known corruption.
+        }
+        return result;
+    }
+
+    private async Task<TmbIntegrityCheckResult> VerifySingleAsync(
         string? executablePath,
         string? installedVersion,
         TmbReleaseManifest? stableRelease,
@@ -180,7 +177,7 @@ public sealed class TaikeronMapBuilderService
         {
             return new TmbIntegrityCheckResult(
                 TmbIntegrityState.ReferenceUnavailable,
-                "Référence stable TMB indisponible.",
+                "Référence officielle TMB indisponible.",
                 new FileInfo(executablePath).Length,
                 null,
                 null);

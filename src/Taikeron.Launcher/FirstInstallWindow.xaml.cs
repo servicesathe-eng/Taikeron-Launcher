@@ -73,6 +73,8 @@ public partial class FirstInstallWindow : Window
             var settings = new LauncherSettings
             {
                 TlReleaseChannel = current.TlReleaseChannel,
+                TmbReleaseChannel = current.TmbReleaseChannel,
+                TmcReleaseChannel = current.TmcReleaseChannel,
                 AppsRoot = apps,
                 DataRoot = data,
                 VaultRoot = vault,

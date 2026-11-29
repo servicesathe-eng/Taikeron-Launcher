@@ -47,7 +47,8 @@ try
         await Expect<OperationCanceledException>(() => LauncherUpdateDownload.DownloadAsync(client, "https://example.test/package",
             path, 4, "test", null, cts.Token, retryDelay: TimeSpan.Zero));
     Assert(cancelled.Calls == 1 && !File.Exists(path) && !File.Exists(path + ".part"), "cancellation without retry");
-    Console.WriteLine("Launcher download: all five scenarios passed.");
+    await ChannelTests.RunAsync();
+    Console.WriteLine("Launcher download and map release channels: all scenarios passed.");
 }
 finally { Directory.Delete(root, true); }
 

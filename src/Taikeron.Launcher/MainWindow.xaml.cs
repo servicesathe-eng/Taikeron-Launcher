@@ -21,8 +21,8 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _backupTimer;
 
     private TlReleaseManifest? _tlRelease;
-    private TmbReleaseManifest? _tmbStableRelease;
-    private TmcReleaseManifest? _tmcStableRelease;
+    private TmbReleaseManifest? _tmbRelease;
+    private TmcReleaseManifest? _tmcRelease;
     private LauncherReleaseInfo? _launcherRelease;
     private TlIntegrityCheckResult? _integrityResult;
     private TmbIntegrityCheckResult? _tmbIntegrityResult;
@@ -80,9 +80,9 @@ public partial class MainWindow : Window
     private async Task SelectProductAsync(string product)
     {
         _selectedProduct = product;
-        var isTl = string.Equals(product, "TL", StringComparison.OrdinalIgnoreCase);
-        TlChannelSelector.Visibility = isTl ? Visibility.Visible : Visibility.Collapsed;
-        FixedChannelText.Visibility = isTl ? Visibility.Collapsed : Visibility.Visible;
+        _channelReady = false;
+        TlChannelSelector.SelectedIndex = _settingsService.Current.GetReleaseChannel(product) == "beta" ? 1 : 0;
+        _channelReady = true;
         ApplySidebarSelection();
 
         if (string.Equals(product, "TMC", StringComparison.OrdinalIgnoreCase))
@@ -301,24 +301,24 @@ public partial class MainWindow : Window
 
     private async void TlChannelSelector_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (!_channelReady || _uiBusy || _globalTransferActive ||
-            !string.Equals(_selectedProduct, "TL", StringComparison.OrdinalIgnoreCase))
+        if (!_channelReady || _uiBusy || _globalTransferActive)
             return;
 
         var settings = _settingsService.Current;
-        var previous = settings.TlReleaseChannel;
+        var product = _selectedProduct;
+        var previous = settings.GetReleaseChannel(product);
         var selected = TlChannelSelector.SelectedIndex == 1 ? "beta" : "stable";
         if (previous == selected)
             return;
 
         try
         {
-            settings.TlReleaseChannel = selected;
+            settings.SetReleaseChannel(product, selected);
             _settingsService.Save(settings);
         }
         catch (Exception ex)
         {
-            settings.TlReleaseChannel = previous;
+            settings.SetReleaseChannel(product, previous);
             _channelReady = false;
             TlChannelSelector.SelectedIndex = previous == "beta" ? 1 : 0;
             _channelReady = true;
@@ -326,7 +326,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        _tlRelease = null;
+        if (product == "TMB") _tmbRelease = null;
+        else if (product == "TMC") _tmcRelease = null;
+        else _tlRelease = null;
         await RefreshAsync(forceRemoteRefresh: true);
     }
 
@@ -394,6 +396,7 @@ public partial class MainWindow : Window
     private async Task RefreshTmbAsync(bool forceRemoteRefresh = false)
     {
         SetBusy(true, "Vérification de Taikeron Map Builder…");
+        _tmbRelease = null;
 
         try
         {
@@ -405,23 +408,25 @@ public partial class MainWindow : Window
                 : _tmbInstalledExecutable;
             InstalledVersionText.Text = _tmbInstalledVersion ?? "Non installé";
 
-            _tmbStableRelease = await _tmbService.GetStableReleaseAsync(forceRemoteRefresh);
-            LatestVersionText.Text = string.IsNullOrWhiteSpace(_tmbStableRelease?.Version)
-                ? "—"
-                : _tmbStableRelease.Version;
+            _tmbRelease = await _tmbService.GetReleaseAsync(_settingsService.Current.TmbReleaseChannel, forceRemoteRefresh);
+            LatestVersionText.Text = _tmbRelease is null
+                ? "Indisponible"
+                : _tmbRelease.Version;
             VersionCardValue.Text = LatestVersionText.Text;
-            DownloadSizeText.Text = _tmbStableRelease is null
+            DownloadSizeText.Text = _tmbRelease is null
                 ? "Taille : —"
-                : $"Taille : {FormatBytes(_tmbStableRelease.Bytes)}";
-            VersionDateText.Text = _tmbStableRelease?.PublishedAt is null
+                : $"Taille : {FormatBytes(_tmbRelease.Bytes)}";
+            VersionDateText.Text = _tmbRelease?.PublishedAt is null
                 ? "Publication : —"
-                : $"Publication : {_tmbStableRelease.PublishedAt.Value.LocalDateTime:dd/MM/yyyy HH:mm}";
+                : $"Publication : {_tmbRelease.PublishedAt.Value.LocalDateTime:dd/MM/yyyy HH:mm}";
 
             _tmbIntegrityResult = await _tmbService.VerifyAsync(
                 _tmbInstalledExecutable,
                 _tmbInstalledVersion,
-                _tmbStableRelease);
+                _tmbRelease);
             ApplyTmbTruthStatus();
+            if (_tmbRelease is null)
+                ActivityText.Text = $"Aucune version TMB publiée sur le canal {_settingsService.Current.TmbReleaseChannel}.";
         }
         catch (Exception ex)
         {
@@ -445,7 +450,7 @@ public partial class MainWindow : Window
     {
         var updateAvailable = _tmbService.IsUpdateAvailable(
             _tmbInstalledVersion,
-            _tmbStableRelease?.Version);
+            _tmbRelease?.Version);
         var installed = _tmbInstalledExecutable is not null;
         var blocked = _tmbIntegrityResult?.BlocksLaunch == true;
         var managed = _tmbService.IsLauncherManaged(_tmbInstalledExecutable);
@@ -492,7 +497,9 @@ public partial class MainWindow : Window
         {
             StatusDot.Fill = (Brush)FindResource("Green");
             StatusText.Foreground = (Brush)FindResource("Green");
-            StatusText.Text = updateAvailable ? "Installé · intact" : "Installé · intact · à jour";
+            StatusText.Text = updateAvailable || _tmbRelease is null ||
+                MapReleaseChannels.IsDowngrade(_tmbInstalledVersion, _tmbRelease.Version)
+                ? "Installé · intact" : "Installé · intact · à jour";
             ShaStatusText.Text = "Portable TMB vérifié · SHA-256 conforme";
             FooterInstallStateText.Text = "✓  Installation TMB vérifiée";
             ActivityText.Text = updateAvailable
@@ -531,8 +538,8 @@ public partial class MainWindow : Window
         var ready = installed && !blocked && (!managed || !updateAvailable);
 
         LaunchButton.Style = (Style)FindResource(ready ? "GoldButton" : "ActionButton");
-        LaunchButton.IsEnabled = ready || _tmbStableRelease is not null;
-        UpdateButton.IsEnabled = _tmbStableRelease is not null;
+        LaunchButton.IsEnabled = ready || _tmbRelease is not null;
+        UpdateButton.IsEnabled = _tmbRelease is not null;
 
         if (!installed)
         {
@@ -557,13 +564,16 @@ public partial class MainWindow : Window
         else
         {
             LaunchButton.Content = "▶  Lancer TMB";
-            UpdateButton.Content = "↻  Réinstaller proprement";
+            UpdateButton.Content = MapReleaseChannels.IsDowngrade(_tmbInstalledVersion, _tmbRelease?.Version)
+                ? "↓  Revenir à la version du canal"
+                : "↻  Réinstaller proprement";
         }
     }
 
     private async Task RefreshTmcAsync(bool forceRemoteRefresh = false)
     {
         SetBusy(true, "Vérification de Taikeron Map Chooser…");
+        _tmcRelease = null;
 
         try
         {
@@ -575,23 +585,25 @@ public partial class MainWindow : Window
                 : _tmcInstalledExecutable;
             InstalledVersionText.Text = _tmcInstalledVersion ?? "Non installé";
 
-            _tmcStableRelease = await _tmcService.GetStableReleaseAsync(forceRemoteRefresh);
-            LatestVersionText.Text = string.IsNullOrWhiteSpace(_tmcStableRelease?.Version)
-                ? "—"
-                : _tmcStableRelease.Version;
+            _tmcRelease = await _tmcService.GetReleaseAsync(_settingsService.Current.TmcReleaseChannel, forceRemoteRefresh);
+            LatestVersionText.Text = _tmcRelease is null
+                ? "Indisponible"
+                : _tmcRelease.Version;
             VersionCardValue.Text = LatestVersionText.Text;
-            DownloadSizeText.Text = _tmcStableRelease is null
+            DownloadSizeText.Text = _tmcRelease is null
                 ? "Taille : —"
-                : $"Taille : {FormatBytes(_tmcStableRelease.Bytes)}";
-            VersionDateText.Text = _tmcStableRelease?.PublishedAt is null
+                : $"Taille : {FormatBytes(_tmcRelease.Bytes)}";
+            VersionDateText.Text = _tmcRelease?.PublishedAt is null
                 ? "Publication : —"
-                : $"Publication : {_tmcStableRelease.PublishedAt.Value.LocalDateTime:dd/MM/yyyy HH:mm}";
+                : $"Publication : {_tmcRelease.PublishedAt.Value.LocalDateTime:dd/MM/yyyy HH:mm}";
 
             _tmcIntegrityResult = await _tmcService.VerifyAsync(
                 _tmcInstalledExecutable,
                 _tmcInstalledVersion,
-                _tmcStableRelease);
+                _tmcRelease);
             ApplyTmcTruthStatus();
+            if (_tmcRelease is null)
+                ActivityText.Text = $"Aucune version TMC publiée sur le canal {_settingsService.Current.TmcReleaseChannel}.";
         }
         catch (Exception ex)
         {
@@ -615,7 +627,7 @@ public partial class MainWindow : Window
     {
         var updateAvailable = _tmcService.IsUpdateAvailable(
             _tmcInstalledVersion,
-            _tmcStableRelease?.Version);
+            _tmcRelease?.Version);
         var installed = _tmcInstalledExecutable is not null;
         var blocked = _tmcIntegrityResult?.BlocksLaunch == true;
         var managed = _tmcService.IsLauncherManaged(_tmcInstalledExecutable);
@@ -662,7 +674,9 @@ public partial class MainWindow : Window
         {
             StatusDot.Fill = (Brush)FindResource("Green");
             StatusText.Foreground = (Brush)FindResource("Green");
-            StatusText.Text = updateAvailable ? "Installé · intact" : "Installé · intact · à jour";
+            StatusText.Text = updateAvailable || _tmcRelease is null ||
+                MapReleaseChannels.IsDowngrade(_tmcInstalledVersion, _tmcRelease.Version)
+                ? "Installé · intact" : "Installé · intact · à jour";
             ShaStatusText.Text = "Portable TMC vérifié · SHA-256 conforme";
             FooterInstallStateText.Text = "✓  Installation TMC vérifiée";
             ActivityText.Text = updateAvailable
@@ -701,8 +715,8 @@ public partial class MainWindow : Window
         var ready = installed && !blocked && (!managed || !updateAvailable);
 
         LaunchButton.Style = (Style)FindResource(ready ? "GoldButton" : "ActionButton");
-        LaunchButton.IsEnabled = ready || _tmcStableRelease is not null;
-        UpdateButton.IsEnabled = _tmcStableRelease is not null;
+        LaunchButton.IsEnabled = ready || _tmcRelease is not null;
+        UpdateButton.IsEnabled = _tmcRelease is not null;
 
         if (!installed)
         {
@@ -727,7 +741,9 @@ public partial class MainWindow : Window
         else
         {
             LaunchButton.Content = "▶  Lancer TMC";
-            UpdateButton.Content = "↻  Réinstaller proprement";
+            UpdateButton.Content = MapReleaseChannels.IsDowngrade(_tmcInstalledVersion, _tmcRelease?.Version)
+                ? "↓  Revenir à la version du canal"
+                : "↻  Réinstaller proprement";
         }
     }
 
@@ -868,7 +884,7 @@ public partial class MainWindow : Window
         {
             var tmbUpdateAvailable = _tmcService.IsUpdateAvailable(
                 _tmcInstalledVersion,
-                _tmcStableRelease?.Version);
+                _tmcRelease?.Version);
             var managed = _tmcService.IsLauncherManaged(_tmcInstalledExecutable);
             var ready = _tmcInstalledExecutable is not null
                 && _tmcIntegrityResult?.BlocksLaunch != true
@@ -896,7 +912,7 @@ public partial class MainWindow : Window
         {
             var tmbUpdateAvailable = _tmbService.IsUpdateAvailable(
                 _tmbInstalledVersion,
-                _tmbStableRelease?.Version);
+                _tmbRelease?.Version);
             var managed = _tmbService.IsLauncherManaged(_tmbInstalledExecutable);
             var ready = _tmbInstalledExecutable is not null
                 && _tmbIntegrityResult?.BlocksLaunch != true
@@ -1123,17 +1139,25 @@ public partial class MainWindow : Window
             _settingsService.EnsureConfiguredDirectories();
         }
 
-        if (_tmbStableRelease is null)
+        var release = _tmbRelease;
+        if (release is null || !string.Equals(release.Channel, _settingsService.Current.TmbReleaseChannel, StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(
-                "Aucune release stable TMB n’est chargée.",
+                "Aucune version TMB du canal sélectionné n’est disponible.",
                 "Taikeron Launcher",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             return;
         }
 
-        BeginGlobalTransfer("TMB", _tmbStableRelease.Version, $"Téléchargement de TMB {_tmbStableRelease.Version}…");
+        if (MapReleaseChannels.IsDowngrade(_tmbInstalledVersion, release.Version) &&
+            MessageBox.Show(
+                $"Revenir de TMB {_tmbInstalledVersion} à {release.Version} ?\n\n" +
+                "Les cartes et les données utilisateur sont conservées, mais leur compatibilité avec cette ancienne version n’est pas garantie.",
+                "Retour à une version antérieure", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        BeginGlobalTransfer("TMB", release.Version, $"Téléchargement de TMB {release.Version}…");
         SetBusy(true);
 
         try
@@ -1142,11 +1166,11 @@ public partial class MainWindow : Window
             {
                 ReportGlobalTransfer(
                     value,
-                    $"Téléchargement du Portable TMB {_tmbStableRelease.Version}…");
+                    $"Téléchargement du Portable TMB {release.Version}…");
             });
 
             var packagePath = await _tmbService.DownloadAndVerifyAsync(
-                _tmbStableRelease,
+                release,
                 downloadProgress);
 
             SetGlobalTransferStage(
@@ -1156,7 +1180,7 @@ public partial class MainWindow : Window
                 message => SetGlobalTransferStage(message, indeterminate: true));
             var executable = await _tmbService.InstallOrReplaceAsync(
                 packagePath,
-                _tmbStableRelease,
+                release,
                 _tmbInstalledExecutable,
                 installProgress);
 
@@ -1164,16 +1188,17 @@ public partial class MainWindow : Window
             SetGlobalTransferStage(
                 "Runtime TMB installé. Contrôle SHA-256 final…",
                 indeterminate: true);
-            await RefreshTmbAfterTransferAsync();
-
-            if (_tmbIntegrityResult?.BlocksLaunch == true)
+            var finalIntegrity = await _tmbService.VerifyAsync(executable,
+                _tmbService.GetInstalledVersion(executable), release, allowOtherChannel: false);
+            if (finalIntegrity.State != TmbIntegrityState.Healthy)
                 throw new InvalidOperationException(
                     "TMB a été installé, mais le contrôle SHA-256 final a échoué.");
 
+            await RefreshTmbAfterTransferAsync();
             _tmbService.Launch(executable);
-            CompleteGlobalTransfer(true, $"TMB {_tmbStableRelease.Version} installé et vérifié.");
+            CompleteGlobalTransfer(true, $"TMB {release.Version} installé et vérifié.");
             MessageBox.Show(
-                $"Taikeron Map Builder {_tmbStableRelease.Version} a été installé et vérifié.\n\n" +
+                $"Taikeron Map Builder {release.Version} a été installé et vérifié.\n\n" +
                 $"Runtime : {_tmbService.CanonicalInstallDirectory}\n" +
                 "Le workspace, les cartes et la configuration TMB restent séparés du code.",
                 "Installation TMB terminée",
@@ -1214,17 +1239,25 @@ public partial class MainWindow : Window
             _settingsService.EnsureConfiguredDirectories();
         }
 
-        if (_tmcStableRelease is null)
+        var release = _tmcRelease;
+        if (release is null || !string.Equals(release.Channel, _settingsService.Current.TmcReleaseChannel, StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(
-                "Aucune release stable TMC n’est chargée.",
+                "Aucune version TMC du canal sélectionné n’est disponible.",
                 "Taikeron Launcher",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             return;
         }
 
-        BeginGlobalTransfer("TMC", _tmcStableRelease.Version, $"Téléchargement de TMC {_tmcStableRelease.Version}…");
+        if (MapReleaseChannels.IsDowngrade(_tmcInstalledVersion, release.Version) &&
+            MessageBox.Show(
+                $"Revenir de TMC {_tmcInstalledVersion} à {release.Version} ?\n\n" +
+                "Les cartes et les données utilisateur sont conservées, mais leur compatibilité avec cette ancienne version n’est pas garantie.",
+                "Retour à une version antérieure", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        BeginGlobalTransfer("TMC", release.Version, $"Téléchargement de TMC {release.Version}…");
         SetBusy(true);
 
         try
@@ -1233,11 +1266,11 @@ public partial class MainWindow : Window
             {
                 ReportGlobalTransfer(
                     value,
-                    $"Téléchargement du Portable TMC {_tmcStableRelease.Version}…");
+                    $"Téléchargement du Portable TMC {release.Version}…");
             });
 
             var packagePath = await _tmcService.DownloadAndVerifyAsync(
-                _tmcStableRelease,
+                release,
                 downloadProgress);
 
             SetGlobalTransferStage(
@@ -1247,7 +1280,7 @@ public partial class MainWindow : Window
                 message => SetGlobalTransferStage(message, indeterminate: true));
             var executable = await _tmcService.InstallOrReplaceAsync(
                 packagePath,
-                _tmcStableRelease,
+                release,
                 _tmcInstalledExecutable,
                 installProgress);
 
@@ -1255,16 +1288,17 @@ public partial class MainWindow : Window
             SetGlobalTransferStage(
                 "Runtime TMC installé. Contrôle SHA-256 final…",
                 indeterminate: true);
-            await RefreshTmcAfterTransferAsync();
-
-            if (_tmcIntegrityResult?.BlocksLaunch == true)
+            var finalIntegrity = await _tmcService.VerifyAsync(executable,
+                _tmcService.GetInstalledVersion(executable), release, allowOtherChannel: false);
+            if (finalIntegrity.State != TmcIntegrityState.Healthy)
                 throw new InvalidOperationException(
                     "TMC a été installé, mais le contrôle SHA-256 final a échoué.");
 
+            await RefreshTmcAfterTransferAsync();
             _tmcService.Launch(executable);
-            CompleteGlobalTransfer(true, $"TMC {_tmcStableRelease.Version} installé et vérifié.");
+            CompleteGlobalTransfer(true, $"TMC {release.Version} installé et vérifié.");
             MessageBox.Show(
-                $"Taikeron Map Chooser {_tmcStableRelease.Version} a été installé et vérifié.\n\n" +
+                $"Taikeron Map Chooser {release.Version} a été installé et vérifié.\n\n" +
                 $"Runtime : {_tmcService.CanonicalInstallDirectory}\n" +
                 "La bibliothèque Maps partagée est conservée.",
                 "Installation TMC terminée",
@@ -1698,11 +1732,11 @@ public partial class MainWindow : Window
 
         _tmbInstalledExecutable = _tmbService.FindInstalledExecutable();
         _tmbInstalledVersion = _tmbService.GetInstalledVersion(_tmbInstalledExecutable);
-        _tmbStableRelease = await _tmbService.GetStableReleaseAsync(forceRefresh: true);
+        _tmbRelease = await _tmbService.GetReleaseAsync(_settingsService.Current.TmbReleaseChannel, forceRefresh: true);
         _tmbIntegrityResult = await _tmbService.VerifyAsync(
             _tmbInstalledExecutable,
             _tmbInstalledVersion,
-            _tmbStableRelease);
+            _tmbRelease);
     }
 
     private async Task RefreshTmcAfterTransferAsync()
@@ -1715,11 +1749,11 @@ public partial class MainWindow : Window
 
         _tmcInstalledExecutable = _tmcService.FindInstalledExecutable();
         _tmcInstalledVersion = _tmcService.GetInstalledVersion(_tmcInstalledExecutable);
-        _tmcStableRelease = await _tmcService.GetStableReleaseAsync(forceRefresh: true);
+        _tmcRelease = await _tmcService.GetReleaseAsync(_settingsService.Current.TmcReleaseChannel, forceRefresh: true);
         _tmcIntegrityResult = await _tmcService.VerifyAsync(
             _tmcInstalledExecutable,
             _tmcInstalledVersion,
-            _tmcStableRelease);
+            _tmcRelease);
     }
 
     private void SetBusy(bool busy, string? text = null)
@@ -1745,7 +1779,7 @@ public partial class MainWindow : Window
         {
             var updateAvailable = _tmbService.IsUpdateAvailable(
                 _tmbInstalledVersion,
-                _tmbStableRelease?.Version);
+                _tmbRelease?.Version);
             ApplyTmbLaunchButtonState(updateAvailable);
             RepairActionButton.IsEnabled = true;
             UninstallButton.IsEnabled = _tmbService.IsLauncherManaged(_tmbInstalledExecutable);
@@ -1754,7 +1788,7 @@ public partial class MainWindow : Window
         {
             var updateAvailable = _tmcService.IsUpdateAvailable(
                 _tmcInstalledVersion,
-                _tmcStableRelease?.Version);
+                _tmcRelease?.Version);
             ApplyTmcLaunchButtonState(updateAvailable);
             RepairActionButton.IsEnabled = true;
             UninstallButton.IsEnabled = _tmcService.IsLauncherManaged(_tmcInstalledExecutable);

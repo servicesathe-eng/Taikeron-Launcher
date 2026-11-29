@@ -17,6 +17,29 @@ public sealed class LauncherSettings
     public string BackupRoot { get; set; } = string.Empty;
 
     public string TlReleaseChannel { get; set; } = "stable";
+    public string TmbReleaseChannel { get; set; } = "stable";
+    public string TmcReleaseChannel { get; set; } = "stable";
+
+    public string GetReleaseChannel(string product) => product switch
+    {
+        "TL" => TlReleaseChannel,
+        "TMB" => TmbReleaseChannel,
+        "TMC" => TmcReleaseChannel,
+        _ => throw new ArgumentOutOfRangeException(nameof(product))
+    };
+
+    public void SetReleaseChannel(string product, string channel)
+    {
+        if (channel is not ("stable" or "beta"))
+            throw new ArgumentOutOfRangeException(nameof(channel));
+        switch (product)
+        {
+            case "TL": TlReleaseChannel = channel; break;
+            case "TMB": TmbReleaseChannel = channel; break;
+            case "TMC": TmcReleaseChannel = channel; break;
+            default: throw new ArgumentOutOfRangeException(nameof(product));
+        }
+    }
 
     public bool InitialSetupCompleted { get; set; }
 
