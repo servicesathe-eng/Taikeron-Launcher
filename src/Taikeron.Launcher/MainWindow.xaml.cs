@@ -1190,11 +1190,14 @@ public partial class MainWindow : Window
                 indeterminate: true);
             var finalIntegrity = await _tmbService.VerifyAsync(executable,
                 _tmbService.GetInstalledVersion(executable), release, allowOtherChannel: false);
+            _tmbIntegrityResult = finalIntegrity;
             if (finalIntegrity.State != TmbIntegrityState.Healthy)
                 throw new InvalidOperationException(
                     "TMB a été installé, mais le contrôle SHA-256 final a échoué.");
 
             await RefreshTmbAfterTransferAsync();
+            if (_tmbIntegrityResult?.BlocksLaunch == true)
+                throw new InvalidOperationException("Le contrôle officiel final a détecté une installation altérée.");
             _tmbService.Launch(executable);
             CompleteGlobalTransfer(true, $"TMB {release.Version} installé et vérifié.");
             MessageBox.Show(
@@ -1290,11 +1293,14 @@ public partial class MainWindow : Window
                 indeterminate: true);
             var finalIntegrity = await _tmcService.VerifyAsync(executable,
                 _tmcService.GetInstalledVersion(executable), release, allowOtherChannel: false);
+            _tmcIntegrityResult = finalIntegrity;
             if (finalIntegrity.State != TmcIntegrityState.Healthy)
                 throw new InvalidOperationException(
                     "TMC a été installé, mais le contrôle SHA-256 final a échoué.");
 
             await RefreshTmcAfterTransferAsync();
+            if (_tmcIntegrityResult?.BlocksLaunch == true)
+                throw new InvalidOperationException("Le contrôle officiel final a détecté une installation altérée.");
             _tmcService.Launch(executable);
             CompleteGlobalTransfer(true, $"TMC {release.Version} installé et vérifié.");
             MessageBox.Show(
