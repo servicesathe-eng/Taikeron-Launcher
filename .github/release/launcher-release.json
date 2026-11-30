@@ -1,7 +1,7 @@
 {
-  "version": "0.4.14",
-  "requestedAtUtc": "2026-10-08T01:05:00+08:00",
+  "version": "0.4.20",
+  "requestedAtUtc": "2026-11-30T17:54:00Z",
   "channel": "stable",
   "runner": "github-hosted-windows",
-  "reason": "Launcher 0.4.14: shared MapsRoot contract for TL/TMB and managed TMB detection"
+  "reason": "Launcher 0.4.20: independent TL/TMB/TMC stable and beta channels, explicit downgrade and integrity protection; publish reviewed main"
 }
